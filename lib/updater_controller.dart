@@ -40,6 +40,9 @@ class DesktopUpdaterController extends ChangeNotifier {
   bool _isDownloaded = false;
   bool get isDownloaded => _isDownloaded;
 
+  bool _downloadHadError = false;
+  bool get downloadHadError => _downloadHadError;
+
   double _downloadProgress = 0;
   double get downloadProgress => _downloadProgress;
 
@@ -61,6 +64,7 @@ class DesktopUpdaterController extends ChangeNotifier {
 
   void init(Uri url) {
     _appArchiveUrl = url;
+    print("App archive URL: $_appArchiveUrl");
     checkVersion();
     notifyListeners();
   }
@@ -108,51 +112,59 @@ class DesktopUpdaterController extends ChangeNotifier {
   }
 
   Future<void> downloadUpdate() async {
+    if (_isDownloading) return;
+
     if (_folderUrl == null) {
       throw Exception("Folder URL is not set");
     }
 
-    if (_changedFiles == null && _changedFiles!.isEmpty) {
+    if (_changedFiles == null || _changedFiles!.isEmpty) {
       throw Exception("Changed files are not set");
     }
 
-    final stream = await _plugin.updateApp(
-      remoteUpdateFolder: _folderUrl!,
-      changedFiles: _changedFiles ?? [],
-    );
+    _isDownloading = true;
+    _downloadHadError = false;
+    notifyListeners();
 
-    stream.listen(
-      (event) {
-        _updateProgress = event;
+    try {
+      final stream = await _plugin.updateApp(
+        remoteUpdateFolder: _folderUrl!,
+        changedFiles: _changedFiles ?? [],
+      );
 
-        // if (_downloadProgress >= 1.0) {
-        //   _isDownloading = false;
-        //   _downloadProgress = 1.0;
-        //   _downloadedSize = _downloadSize;
-        //   _isDownloaded = true;
+      stream.listen(
+        (event) {
+          _updateProgress = event;
 
-        //   notifyListeners();
-        //   return;
-        // }
-
-        _isDownloading = true;
-        _isDownloaded = false;
-        _downloadProgress = event.receivedBytes / event.totalBytes;
-        _downloadedSize = _downloadSize * _downloadProgress;
-        notifyListeners();
-      },
-      onDone: () {
-        _isDownloading = false;
-        _downloadProgress = 1.0;
-        _downloadedSize = _downloadSize;
-        _isDownloaded = true;
-
-        notifyListeners();
-      },
-    );
+          _isDownloading = true;
+          _isDownloaded = false;
+          _downloadProgress = event.receivedBytes / event.totalBytes;
+          _downloadedSize = _downloadSize * _downloadProgress;
+          notifyListeners();
+        },
+        onDone: () {
+          _isDownloading = false;
+          if (!_downloadHadError) {
+            _downloadProgress = 1.0;
+            _downloadedSize = _downloadSize;
+            _isDownloaded = true;
+          }
+          notifyListeners();
+        },
+        onError: (_) {
+          _downloadHadError = true;
+          _isDownloading = false;
+          notifyListeners();
+        },
+      );
+    } catch (_) {
+      _isDownloading = false;
+      notifyListeners();
+      rethrow;
+    }
   }
 
-  void restartApp() {
-    _plugin.restartApp();
+  void restartApp({String? preElevatedCommand}) {
+    _plugin.restartApp(preElevatedCommand: preElevatedCommand);
   }
 }
