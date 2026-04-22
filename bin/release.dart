@@ -11,12 +11,12 @@ Future<void> main(List<String> args) async {
   }
 
   final platform = args[0];
-  final extraArgs = args.length > 1 ? args.sublist(1) : [];
-
   if (platform != "macos" && platform != "windows" && platform != "linux") {
     print("PLATFORM must be specified: macos, windows, linux");
     exit(1);
   }
+
+  final List<String> extraArgs = args.length > 1 ? args.sublist(1) : [];
 
   final pubspec = File("pubspec.yaml").readAsStringSync();
   final parsed = Pubspec.parse(pubspec);
@@ -87,13 +87,16 @@ Future<void> main(List<String> args) async {
   print("Build completed successfully");
 
   late Directory buildDir;
+  late String macosAppName;
 
   // Determine the build directory based on the platform
   if (platform == "windows") {
+    macosAppName = appNamePubspec;
     buildDir = Directory(
       path.join("build", "windows", "x64", "runner", "Release"),
     );
   } else if (platform == "macos") {
+    macosAppName = _resolveMacOsAppName(appNamePubspec);
     buildDir = Directory(
       path.join(
         "build",
@@ -101,10 +104,11 @@ Future<void> main(List<String> args) async {
         "Build",
         "Products",
         "Release",
-        "$appNamePubspec.app",
+        "$macosAppName.app",
       ),
     );
   } else if (platform == "linux") {
+    macosAppName = appNamePubspec;
     buildDir = Directory(
       path.join("build", "linux", "x64", "release", "bundle"),
     );
@@ -126,13 +130,15 @@ Future<void> main(List<String> args) async {
               "dist",
               buildNumber,
               "$appNamePubspec-$buildName+$buildNumber-$platform",
-              "$appNamePubspec.app",
+              "$macosAppName.app",
             )
           : path.join(
               "dist",
               buildNumber,
               "$appNamePubspec-$buildName+$buildNumber-$platform",
             );
+
+  Directory(path.dirname(distPath)).createSync(recursive: true);
 
   final distDir = Directory(distPath);
   if (distDir.existsSync()) {
@@ -143,6 +149,38 @@ Future<void> main(List<String> args) async {
   await copyDirectory(buildDir, Directory(distPath));
 
   print("Archive created at $distPath");
+}
+
+String _resolveMacOsAppName(String pubspecName) {
+  final xcconfigPaths = [
+    path.join("macos", "Runner", "Configs", "AppInfo.xcconfig"),
+    path.join("Runner", "Configs", "AppInfo.xcconfig"),
+  ];
+  for (final xcconfigPath in xcconfigPaths) {
+    final file = File(xcconfigPath);
+    if (file.existsSync()) {
+      final productName = _parseProductNameFromXcconfig(file);
+      if (productName != null && productName.isNotEmpty) {
+        return productName;
+      }
+    }
+  }
+  return pubspecName;
+}
+
+String? _parseProductNameFromXcconfig(File file) {
+  final content = file.readAsStringSync();
+  for (final line in content.split("\n")) {
+    final trimmed = line.trim();
+    if (trimmed.startsWith("//")) continue;
+    if (trimmed.startsWith("PRODUCT_NAME")) {
+      final eq = trimmed.indexOf("=");
+      if (eq != -1) {
+        return trimmed.substring(eq + 1).trim();
+      }
+    }
+  }
+  return null;
 }
 
 // Helper function to copy directories recursively

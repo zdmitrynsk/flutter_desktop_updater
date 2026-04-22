@@ -3,8 +3,41 @@ import "dart:io";
 
 import "package:cryptography_plus/cryptography_plus.dart";
 import "package:desktop_updater/src/app_archive.dart";
+import "package:path/path.dart" as path;
 
 import "helper/copy.dart";
+
+String? _tryMacOsAppNameFromXcconfig() {
+  final xcconfigPaths = [
+    path.join("macos", "Runner", "Configs", "AppInfo.xcconfig"),
+    path.join("Runner", "Configs", "AppInfo.xcconfig"),
+  ];
+  for (final xcconfigPath in xcconfigPaths) {
+    final file = File(xcconfigPath);
+    if (file.existsSync()) {
+      final productName = _parseProductNameFromXcconfig(file);
+      if (productName != null && productName.isNotEmpty) {
+        return productName;
+      }
+    }
+  }
+  return null;
+}
+
+String? _parseProductNameFromXcconfig(File file) {
+  final content = file.readAsStringSync();
+  for (final line in content.split("\n")) {
+    final trimmed = line.trim();
+    if (trimmed.startsWith("//")) continue;
+    if (trimmed.startsWith("PRODUCT_NAME")) {
+      final eq = trimmed.indexOf("=");
+      if (eq != -1) {
+        return trimmed.substring(eq + 1).trim();
+      }
+    }
+  }
+  return null;
+}
 
 Future<String> getFileHash(File file) async {
   try {
@@ -94,6 +127,12 @@ Future<void> main(List<String> args) async {
     exit(1);
   }
 
+  // Get app name from pubspec (needed for macos candidate selection)
+  final pubspec = File("pubspec.yaml");
+  final pubspecContent = await pubspec.readAsString();
+  final appNamePubspec =
+      RegExp(r"name: (.+)").firstMatch(pubspecContent)!.group(1)!.trim();
+
   // Go to dist directory and get all folder names
   final distDir = Directory("dist");
 
@@ -117,43 +156,49 @@ Future<void> main(List<String> args) async {
   String? foundVersion;
   String? foundBuildNumber;
 
-  /// Check if there is a file in given platform
+  final candidates = <String, ({String version, String buildNumber})>{};
   for (final file in files) {
-    if (file is Directory) {
-      // desktop_updater_example-0.1.1+2-macos.app
-      // version is 0.1.1, build number is 2, platform is macos, name is appNamePubspec variable
-      final version = file.path.split("-").elementAt(1).split("+").first;
-      final buildNumber =
-          file.path.split("-").elementAt(1).split("+").last.split("-").first;
-      final foundPlatform = file.path.split("-").last.split(".").first;
+    if (file is! Directory) continue;
+    final name = path.basename(file.path);
+    final parts = name.split("-");
+    if (parts.length < 2) continue;
+    final foundPlatform = parts.last.split(".").first;
+    if (foundPlatform != platform) continue;
+    final versionBuild = parts.length >= 3 ? parts[parts.length - 2] : parts[0];
+    final vp = versionBuild.split("+");
+    if (vp.length < 2) continue;
+    final version = vp.first;
+    final buildNumber = vp.last.split("-").first;
+    candidates[file.path] = (version: version, buildNumber: buildNumber);
+  }
 
-      if (foundPlatform == platform) {
+  if (candidates.isEmpty) {
+    print("File not found for platform: $platform");
+    exit(1);
+  }
+
+  if (platform == "macos") {
+    for (final entry in candidates.entries) {
+      final appName = _tryMacOsAppNameFromXcconfig() ?? appNamePubspec;
+      final contentsPath = "${entry.key}/$appName.app/Contents";
+      if (Directory(contentsPath).existsSync()) {
+        foundDirectory = entry.key;
+        foundVersion = entry.value.version;
+        foundBuildNumber = entry.value.buildNumber;
         platformFound = true;
-        foundDirectory = file.path;
-        foundVersion = version;
-        foundBuildNumber = buildNumber;
+        break;
       }
     }
   }
-
   if (!platformFound || foundDirectory == null) {
-    print("File not found for platform: $platform");
-    exit(1);
-  } else {
-    print("Using archive: $foundDirectory");
+    final first = candidates.entries.first;
+    foundDirectory = first.key;
+    foundVersion = first.value.version;
+    foundBuildNumber = first.value.buildNumber;
+    platformFound = true;
   }
 
-  /// Check if the file is a zip file
-  // if (!foundDirectory.endsWith(".app")) {
-  //   print("File is not a zip file");
-  //   exit(1);
-  // }
 
-  // Get current build name and number from pubspec.yaml
-  final pubspec = File("pubspec.yaml");
-  final pubspecContent = await pubspec.readAsString();
-  final appNamePubspec =
-      RegExp(r"name: (.+)").firstMatch(pubspecContent)!.group(1);
 
   if (platform == "windows") {
     await copyDirectory(
@@ -165,8 +210,14 @@ Future<void> main(List<String> args) async {
       ),
     );
   } else if (platform == "macos") {
+    final macosAppName = _tryMacOsAppNameFromXcconfig() ?? appNamePubspec;
+
+    final contentsPath = "$foundDirectory/$macosAppName.app/Contents";
+    if (!await Directory(contentsPath).exists()) {
+      exit(1);
+    }
     await copyDirectory(
-      Directory("$foundDirectory/$appNamePubspec.app/Contents"),
+      Directory(contentsPath),
       Directory(
         "${lastBuildNumberFolder.path}${Platform.pathSeparator}$foundVersion+$foundBuildNumber-$platform",
       ),
