@@ -1,3 +1,4 @@
+import "dart:async";
 import "dart:convert";
 import "dart:io";
 
@@ -5,6 +6,9 @@ import "package:desktop_updater/desktop_updater.dart";
 import "package:desktop_updater/src/file_hash.dart";
 import "package:http/http.dart" as http;
 import "package:path/path.dart" as path;
+
+const _appArchiveDownloadTimeout = Duration(seconds: 5);
+const _hashesDownloadTimeout = Duration(seconds: 5);
 
 Future<ItemModel?> versionCheckFunction({
   required String appArchiveUrl,
@@ -33,8 +37,15 @@ Future<ItemModel?> versionCheckFunction({
     print("Using url: $appArchiveUrl");
 
     final appArchive = http.Request("GET", Uri.parse(appArchiveUrl));
-    final appArchiveResponse = await client.send(appArchive);
-
+    final appArchiveResponse = await client.send(appArchive).timeout(
+      _appArchiveDownloadTimeout,
+      onTimeout: () {
+        client.close();
+        throw TimeoutException(
+          "Download of app-archive.json timed out after ${_appArchiveDownloadTimeout.inSeconds} seconds",
+        );
+      },
+    );
     // temp dizinindeki dosyaları kopyala
     // dir + output.txt dosyası oluşturulur
     final outputFile =
@@ -119,31 +130,43 @@ Future<ItemModel?> versionCheckFunction({
       print("Downloading hashes file");
 
       final newHashFileUrl = "${latestVersion.url}/hashes.json";
-      final newHashFileRequest = http.Request("GET", Uri.parse(newHashFileUrl));
-      final newHashFileResponse = await client.send(newHashFileRequest);
-
-      if (newHashFileResponse.statusCode != 200) {
-        client.close();
-        throw const HttpException("Failed to download hashes.json");
-      }
-
       final outputFile =
           File("${tempDir.path}${Platform.pathSeparator}hashes.json");
-      final sink = outputFile.openWrite();
 
-      await newHashFileResponse.stream.listen(
-        sink.add,
-        onDone: () async {
-          await sink.close();
+      await Future(() async {
+        final newHashFileRequest =
+            http.Request("GET", Uri.parse(newHashFileUrl));
+        final newHashFileResponse = await client.send(newHashFileRequest);
+
+        if (newHashFileResponse.statusCode != 200) {
           client.close();
-        },
-        onError: (e) async {
-          await sink.close();
+          throw const HttpException("Failed to download hashes.json");
+        }
+
+        final sink = outputFile.openWrite();
+
+        await newHashFileResponse.stream.listen(
+          sink.add,
+          onDone: () async {
+            await sink.close();
+            client.close();
+          },
+          onError: (e) async {
+            await sink.close();
+            client.close();
+            throw e;
+          },
+          cancelOnError: true,
+        ).asFuture();
+      }).timeout(
+        _hashesDownloadTimeout,
+        onTimeout: () {
           client.close();
-          throw e;
+          throw TimeoutException(
+            "Download of hashes.json timed out after ${_hashesDownloadTimeout.inSeconds} seconds",
+          );
         },
-        cancelOnError: true,
-      ).asFuture();
+      );
 
       final oldHashFilePath = await genFileHashes();
       final newHashFilePath = outputFile.path;

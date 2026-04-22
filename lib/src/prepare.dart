@@ -1,9 +1,12 @@
+import "dart:async";
 import "dart:io";
 
 import "package:desktop_updater/desktop_updater.dart";
 import "package:desktop_updater/src/app_archive.dart";
 import "package:desktop_updater/src/file_hash.dart";
 import "package:http/http.dart" as http;
+
+const _hashesDownloadTimeout = Duration(seconds: 15);
 
 Future<List<FileHashModel?>> prepareUpdateAppFunction({
   required String remoteUpdateFolder,
@@ -30,22 +33,26 @@ Future<List<FileHashModel?>> prepareUpdateAppFunction({
     final client = http.Client();
 
     final newHashFileUrl = "$remoteUpdateFolder/hashes.json";
-    final newHashFileRequest = http.Request("GET", Uri.parse(newHashFileUrl));
-    final newHashFileResponse = await client.send(newHashFileRequest);
-
-    // temp dizinindeki dosyaları kopyala
-    // dir + output.txt dosyası oluşturulur
     final outputFile =
         File("${tempDir.path}${Platform.pathSeparator}hashes.json");
 
-    // Çıktı dosyasını açıyoruz
-    final sink = outputFile.openWrite();
+    await Future(() async {
+      final newHashFileRequest =
+          http.Request("GET", Uri.parse(newHashFileUrl));
+      final newHashFileResponse = await client.send(newHashFileRequest);
 
-    // Save the file
-    await newHashFileResponse.stream.pipe(sink);
-
-    // Close the file
-    await sink.close();
+      final sink = outputFile.openWrite();
+      await newHashFileResponse.stream.pipe(sink);
+      await sink.close();
+    }).timeout(
+      _hashesDownloadTimeout,
+      onTimeout: () {
+        client.close();
+        throw TimeoutException(
+          "Download of hashes.json timed out after ${_hashesDownloadTimeout.inSeconds} seconds",
+        );
+      },
+    );
 
     print("Hashes file downloaded to ${outputFile.path}");
 
