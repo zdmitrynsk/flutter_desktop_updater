@@ -3,11 +3,14 @@
 // This must be included before many other Windows headers.
 #include <windows.h>
 #include <VersionHelpers.h>
-#include <Shlwapi.h> // Include Shlwapi.h for PathFileExistsW
+#include <Shlwapi.h>   // PathFileExistsW
+#include <shellapi.h>  // ShellExecuteExW (runas / elevation)
 
-#pragma comment(lib, "Version.lib") // Link with Version.lib
-#pragma comment(lib, "Shlwapi.lib") // Link with Shlwapi.lib
+#pragma comment(lib, "Version.lib")
+#pragma comment(lib, "Shlwapi.lib")
+#pragma comment(lib, "Shell32.lib")
 
+#include <flutter/encodable_value.h>
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
 #include <flutter/standard_method_codec.h>
@@ -18,6 +21,7 @@
 #include <iostream>
 #include <fstream>
 #include <cstdlib>
+#include <vector>
 
 namespace fs = std::filesystem;
 namespace desktop_updater
@@ -47,8 +51,11 @@ namespace desktop_updater
 
   DesktopUpdaterPlugin::~DesktopUpdaterPlugin() {}
 
-  // Modify the createBatFile function to accept parameters and use them in the bat script
-  void createBatFile(const std::wstring &updateDir, const std::wstring &destDir, const wchar_t *executable_path)
+  void createBatFile(const std::wstring &batFilePath,
+                     const std::wstring &updateDir,
+                     const std::wstring &destDir,
+                     const wchar_t *executable_path,
+                     const std::string *preElevatedCommand = nullptr)
   {
     // Convert wide strings to regular strings using Windows API for proper conversion
     int updateSize = WideCharToMultiByte(CP_UTF8, 0, updateDir.c_str(), -1, NULL, 0, NULL, NULL);
@@ -66,83 +73,93 @@ namespace desktop_updater
     WideCharToMultiByte(CP_UTF8, 0, executable_path, -1, &exePathStr[0], exePathSize, NULL, NULL);
     exePathStr.pop_back(); // Remove null terminator
 
-    const std::string batScript =
+    std::string batScript =
         "@echo off\n"
         "chcp 65001 > NUL\n"
-        // "echo Updating the application...\n"
-        "timeout /t 4 /nobreak > NUL\n"
-        // "echo Copying files...\n"
+        "timeout /t 4 /nobreak > NUL\n";
+    if (preElevatedCommand && !preElevatedCommand->empty())
+    {
+      batScript += *preElevatedCommand;
+      batScript += "\n";
+    }
+    batScript +=
         "xcopy /E /I /Y \"" +
         updateDirStr + "\\*\" \"" + destDirStr + "\\\"\n"
-                                                 "rmdir /S /Q \"" +
-        updateDirStr + "\"\n" +
-        // "echo Files copied.\n"
+        "rmdir /S /Q \"" +
+        updateDirStr + "\"\n"
         "timeout /t 3 /nobreak > NUL\n"
         "start \"\" \"" +
         exePathStr + "\"\n"
-                     "timeout /t 2 /nobreak > NUL\n"
-                     // "echo Deleting temporary files...\n"
-                     "del update_script.bat\n"
-                     "\"\n"
-                     "exit\n";
+        "timeout /t 2 /nobreak > NUL\n"
+        "exit\n";
 
-    std::ofstream batFile("update_script.bat");
+    std::string batPathNarrow = fs::path(batFilePath).string();
+    std::ofstream batFile(batPathNarrow);
     batFile << batScript;
     batFile.close();
     std::cout << "Temporary .bat created.\n";
   }
 
-  void runBatFile()
+  void runBatFileWithElevation(const std::wstring &batFilePath, const std::wstring &workingDir)
   {
-    STARTUPINFO si = {sizeof(si)};
-    PROCESS_INFORMATION pi;
-
-    WCHAR cmdLine[] = L"cmd.exe /c update_script.bat";
-    if (CreateProcess(
-            NULL,
-            cmdLine,
-            NULL,
-            NULL,
-            FALSE,
-            CREATE_NO_WINDOW,
-            NULL,
-            NULL,
-            &si,
-            &pi))
+    WCHAR comSpec[MAX_PATH];
+    if (GetEnvironmentVariableW(L"ComSpec", comSpec, MAX_PATH) == 0)
     {
-      CloseHandle(pi.hProcess);
-      CloseHandle(pi.hThread);
+      wcscpy_s(comSpec, L"C:\\Windows\\System32\\cmd.exe");
+    }
+
+    std::wstring params = L"/c \"";
+    params += batFilePath;
+    params += L"\"";
+
+    SHELLEXECUTEINFOW sei = {sizeof(sei)};
+    sei.lpVerb = L"runas";
+    sei.lpFile = comSpec;
+    sei.lpParameters = params.c_str();
+    sei.lpDirectory = workingDir.c_str();
+    sei.nShow = SW_HIDE;
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+
+    if (ShellExecuteExW(&sei))
+    {
+      if (sei.hProcess)
+      {
+        CloseHandle(sei.hProcess);
+      }
     }
     else
     {
-      std::cout << "Failed to run the .bat file.\n";
+      std::cout << "Failed to run the .bat file with elevation (runas).\n";
     }
   }
 
-  void RestartApp()
+  void RestartApp(const std::wstring &updateDir,
+                  const std::string *preElevatedCommand = nullptr)
   {
     printf("Restarting the application...\n");
-    // Get the current executable file path
-    char szFilePath[MAX_PATH];
-    GetModuleFileNameA(NULL, szFilePath, MAX_PATH);
 
-    // Child process
     wchar_t executable_path[MAX_PATH];
     GetModuleFileNameW(NULL, executable_path, MAX_PATH);
-
     printf("Executable path: %ls\n", executable_path);
 
-    // Replace the existing copyDirectory lambda with copyAndReplaceFiles function
-    std::wstring updateDir = L"update";
-    std::wstring destDir = L".";
+    std::wstring exePath(executable_path);
+    size_t lastSlash = exePath.find_last_of(L"\\/");
+    std::wstring appDir = (lastSlash != std::wstring::npos) ? exePath.substr(0, lastSlash) : L".";
 
-    // Update createBatFile call with parameters
-    createBatFile(updateDir, destDir, executable_path);
+    wchar_t tempPath[MAX_PATH];
+    if (GetTempPathW(MAX_PATH, tempPath) == 0)
+    {
+      std::cout << "Failed to get temp path.\n";
+      ExitProcess(1);
+    }
+    std::wstring batFilePath = std::wstring(tempPath) + L"update_script.bat";
 
-    // 3. .bat dosyasını çalıştır
-    runBatFile();
+    std::wstring destDir = appDir;
 
-    // Exit the current process
+    createBatFile(batFilePath, updateDir, destDir, executable_path, preElevatedCommand);
+
+    runBatFileWithElevation(batFilePath, appDir);
+
     ExitProcess(0);
   }
 
@@ -170,7 +187,58 @@ namespace desktop_updater
     }
     else if (method_call.method_name().compare("restartApp") == 0)
     {
-      RestartApp();
+      const flutter::EncodableValue *args = method_call.arguments();
+      if (!args)
+      {
+        result->Error("InvalidArguments", "restartApp requires updateDirectory");
+        return;
+      }
+      std::wstring updateDir;
+      std::unique_ptr<std::string> preElevatedCommand;
+      try
+      {
+        const auto &map = std::get<flutter::EncodableMap>(*args);
+        auto it = map.find(flutter::EncodableValue("updateDirectory"));
+        if (it == map.end())
+        {
+          result->Error("InvalidArguments", "restartApp requires updateDirectory");
+          return;
+        }
+        const std::string &pathUtf8 = std::get<std::string>(it->second);
+        int wideLen = MultiByteToWideChar(CP_UTF8, 0, pathUtf8.c_str(), -1, nullptr, 0);
+        if (wideLen <= 0)
+        {
+          result->Error("InvalidArguments", "updateDirectory is not valid UTF-8");
+          return;
+        }
+        std::vector<wchar_t> buf(wideLen, 0);
+        MultiByteToWideChar(CP_UTF8, 0, pathUtf8.c_str(), -1, buf.data(), wideLen);
+        updateDir = buf.data();
+
+        auto itPre = map.find(flutter::EncodableValue("preElevatedCommand"));
+        if (itPre != map.end())
+        {
+          const std::string *cmd = std::get_if<std::string>(&itPre->second);
+          if (cmd && !cmd->empty())
+          {
+            preElevatedCommand = std::make_unique<std::string>(*cmd);
+          }
+          else
+          {
+            const std::vector<uint8_t> *vec = std::get_if<std::vector<uint8_t>>(&itPre->second);
+            if (vec && !vec->empty())
+            {
+              preElevatedCommand = std::make_unique<std::string>(vec->begin(), vec->end());
+            }
+          }
+        }
+      }
+      catch (const std::bad_variant_access &)
+      {
+        result->Error("InvalidArguments", "restartApp expects a map with updateDirectory");
+        return;
+      }
+      RestartApp(updateDir, preElevatedCommand.get());
       result->Success();
     }
     else if (method_call.method_name().compare("getExecutablePath") == 0)

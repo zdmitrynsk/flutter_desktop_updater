@@ -25,9 +25,10 @@ class DesktopUpdater {
     return Future.value("Hello from DesktopUpdater!");
   }
 
-  /// Uygulamayı kapatır ve yeniden başlatır
-  Future<void> restartApp() {
-    return DesktopUpdaterPlatform.instance.restartApp();
+  /// Closes and restarts the app. Optional [preElevatedCommand] is run in the
+  /// same elevated bat script before copying update files (e.g. stop/delete service).
+  Future<void> restartApp({String? preElevatedCommand}) {
+    return DesktopUpdaterPlatform.instance.restartApp(preElevatedCommand: preElevatedCommand);
   }
 
   Future<String?> getExecutablePath() {

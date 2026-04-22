@@ -1,6 +1,10 @@
+import "dart:io";
+
 import "package:desktop_updater/desktop_updater_platform_interface.dart";
 import "package:flutter/foundation.dart";
 import "package:flutter/services.dart";
+import "package:path/path.dart" as p;
+import "package:path_provider/path_provider.dart";
 
 /// An implementation of [DesktopUpdaterPlatform] that uses method channels.
 class MethodChannelDesktopUpdater extends DesktopUpdaterPlatform {
@@ -16,8 +20,14 @@ class MethodChannelDesktopUpdater extends DesktopUpdaterPlatform {
   }
 
   @override
-  Future<void> restartApp() async {
-    await methodChannel.invokeMethod<void>("restartApp");
+  Future<void> restartApp({String? preElevatedCommand}) async {
+    final dir = await getApplicationSupportDirectory();
+    final updatePath = p.join(dir.path, "update");
+    final args = <String, dynamic>{"updateDirectory": updatePath};
+    if (preElevatedCommand != null && preElevatedCommand.isNotEmpty) {
+      args["preElevatedCommand"] = preElevatedCommand;
+    }
+    await methodChannel.invokeMethod<void>("restartApp", args);
   }
 
   @override
