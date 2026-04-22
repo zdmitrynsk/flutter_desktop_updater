@@ -3,6 +3,7 @@ import "dart:io";
 
 import "package:desktop_updater/desktop_updater.dart";
 import "package:desktop_updater/src/download.dart";
+import "package:path_provider/path_provider.dart";
 
 /// Modified updateAppFunction to return a stream of UpdateProgress.
 /// The stream emits total kilobytes, received kilobytes, and the currently downloading file's name.
@@ -10,17 +11,17 @@ Future<Stream<UpdateProgress>> updateAppFunction({
   required String remoteUpdateFolder,
   required List<FileHashModel?> changes,
 }) async {
-  final executablePath = Platform.resolvedExecutable;
+  Directory dir;
 
-  final directoryPath = executablePath.substring(
-    0,
-    executablePath.lastIndexOf(Platform.pathSeparator),
-  );
-
-  var dir = Directory(directoryPath);
-
-  if (Platform.isMacOS) {
-    dir = dir.parent;
+  if (Platform.isMacOS || Platform.isWindows) {
+    dir = await getApplicationSupportDirectory();
+  } else {
+    final executablePath = Platform.resolvedExecutable;
+    final directoryPath = executablePath.substring(
+      0,
+      executablePath.lastIndexOf(Platform.pathSeparator),
+    );
+    dir = Directory(directoryPath);
   }
 
   final responseStream = StreamController<UpdateProgress>();
@@ -45,6 +46,7 @@ Future<Stream<UpdateProgress>> updateAppFunction({
       );
 
       final changesFutureList = <Future<dynamic>>[];
+      var hasFailure = false;
 
       for (final file in changes) {
         if (file != null) {
@@ -79,6 +81,7 @@ Future<Stream<UpdateProgress>> updateAppFunction({
               );
               print("Completed: ${file.filePath}");
             }).catchError((error) {
+              hasFailure = true;
               responseStream.addError(error);
               return null;
             }),
@@ -88,6 +91,9 @@ Future<Stream<UpdateProgress>> updateAppFunction({
 
       unawaited(
         Future.wait(changesFutureList).then((_) async {
+          if (hasFailure) {
+            responseStream.addError(Exception('One or more files failed to download'));
+          }
           await responseStream.close();
         }),
       );
