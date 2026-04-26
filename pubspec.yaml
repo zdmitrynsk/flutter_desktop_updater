@@ -23,8 +23,8 @@ environment:
 dependencies:
   archive: ^4.0.2
   args: ^2.6.0
-  cryptography_flutter_plus: ^2.3.4
-  cryptography_plus: ^2.7.1
+  cryptography_flutter_plus: ^3.0.0
+  cryptography_plus: ^3.0.0
   flutter:
     sdk: flutter
   http: ^1.2.2
